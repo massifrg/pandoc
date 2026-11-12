@@ -1,6 +1,6 @@
 cabal-version:   2.4
 name:            pandoc
-version:         3.13
+version:         3.14
 build-type:      Simple
 license:         GPL-2.0-or-later
 license-file:    COPYING.md
@@ -233,6 +233,8 @@ extra-source-files:
                  test/command/11944.docx
                  test/command/11989.docx
                  test/command/11991.docx
+                 test/command/11988.docx
+                 test/command/9222.docx
                  test/command/9183.docx
                  test/command/11942.js
                  test/command/biblio.bib
@@ -548,18 +550,18 @@ library
                  blaze-markup          >= 0.8      && < 0.9,
                  bytestring            >= 0.9      && < 0.13,
                  case-insensitive      >= 1.2      && < 1.3,
-                 citeproc              >= 0.14.1.1 && < 0.15,
-                 commonmark            >= 0.3.1    && < 0.4,
-                 commonmark-extensions >= 0.2.7.3  && < 0.3,
+                 citeproc              >= 0.14.2   && < 0.15,
+                 commonmark            >= 0.3.2    && < 0.4,
+                 commonmark-extensions >= 0.2.8    && < 0.3,
                  commonmark-pandoc     >= 0.3.0.2  && < 0.4,
                  containers            >= 0.6.0.1  && < 0.9,
-                 crypton               >= 0.30     && < 2.3,
+                 crypton               >= 1.0      && < 2.3,
                  data-default          >= 0.4      && < 0.9,
                  deepseq               >= 1.3      && < 1.6,
                  directory             >= 1.2.5    && < 1.4,
                  doclayout             >= 0.6      && < 0.7,
                  doctemplates          >= 0.11.1   && < 0.12,
-                 emojis                >= 0.1.5    && < 0.2,
+                 emojis                >= 0.1.6    && < 0.2,
                  exceptions            >= 0.8      && < 0.11,
                  file-embed            >= 0.0      && < 0.1,
                  filepath              >= 1.1      && < 1.6,
@@ -577,13 +579,13 @@ library
                  random                >= 1.2      && < 1.4,
                  safe                  >= 0.3.18   && < 0.4,
                  scientific            >= 0.3      && < 0.4,
-                 skylighting           >= 0.15     && < 0.16,
-                 skylighting-core      >= 0.15     && < 0.16,
+                 skylighting           >= 0.15.0.1 && < 0.16,
+                 skylighting-core      >= 0.15.0.1 && < 0.16,
                  split                 >= 0.2      && < 0.3,
                  syb                   >= 0.1      && < 0.8,
                  tagsoup               >= 0.14.6   && < 0.15,
                  temporary             >= 1.1      && < 1.4,
-                 texmath               >= 0.13.3.3 && < 0.14,
+                 texmath               >= 0.13.3.5 && < 0.14,
                  text                  >= 2.0      && < 2.2,
                  text-conversions      >= 0.3      && < 0.4,
                  time                  >= 1.5      && < 1.17,
@@ -595,7 +597,7 @@ library
                  zip-archive           >= 0.5      && < 0.6,
                  zlib                  >= 0.6      && < 0.8,
                  xml                   >= 1.3.12   && < 1.4,
-                 typst                 >= 0.12     && < 0.13,
+                 typst                 >= 0.12.1   && < 0.13,
                  vector                >= 0.12     && < 0.14,
                  djot                  >= 0.1.4.3  && < 0.2,
                  asciidoc              >= 0.1.1    && < 0.2
@@ -613,7 +615,7 @@ library
                  http-client           >= 0.4.30   && < 0.8,
                  http-client-tls       >= 0.2.4    && < 0.5,
                  network               >= 2.6      && < 3.3,
-                 tls                   >= 2.0.1    && < 2.5
+                 tls                   >= 2.0.1    && < 2.6
   hs-source-dirs:  src
 
   exposed-modules: Text.Pandoc,
@@ -769,6 +771,7 @@ library
                    Text.Pandoc.Readers.Docx.Symbols,
                    Text.Pandoc.Readers.Docx.Fields,
                    Text.Pandoc.Readers.OOXML.Shared,
+                   Text.Pandoc.Readers.OOXML.Charts,
                    Text.Pandoc.Readers.Pptx.Parse,
                    Text.Pandoc.Readers.Pptx.Shapes,
                    Text.Pandoc.Readers.Pptx.Slides,
@@ -887,6 +890,7 @@ test-suite test-pandoc
                   Tests.Helpers
                   Tests.Shared
                   Tests.MediaBag
+                  Tests.Data
                   Tests.XML
                   Tests.ImageSize
                   Tests.Readers.LaTeX

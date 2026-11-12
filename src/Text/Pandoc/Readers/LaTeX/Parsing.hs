@@ -170,7 +170,10 @@ data LaTeXState = LaTeXState{ sOptions       :: ReaderOptions
                             , sLastFigureNum :: DottedNum
                             , sLastTableNum  :: DottedNum
                             , sLastNoteNum   :: Int
-                            , sFootnoteTexts :: M.Map Int Blocks
+                            , sFootnoteTexts :: M.Map Text Blocks
+                              -- ^ keys are footnote numbers for
+                              -- \footnotetext and "pandoc:" ids for
+                              -- \pandocfootnotetext
                             , sTheoremMap    :: M.Map Text TheoremSpec
                             , sLastTheoremStyle :: TheoremStyle
                             , sLastLabel     :: Maybe Text
@@ -350,7 +353,7 @@ rawLaTeXParser lenv toks parser valParser = do
                 updateState (updateMacros ((NonEmpty.head (sMacros st)) <>))
                 let rawChar = do
                       pos <- getPosition
-                      if pos >= endpos
+                      if sourceName pos == sourceName endpos && pos >= endpos
                          then mzero
                          else anyChar
                 result <- (guardEnabled Ext_latex_macros
@@ -461,11 +464,10 @@ tokenize = totoks (TokenizerState False False)
                                Just ('\n', _) ->
                                  Tok pos (CtrlSeq " ") ("\\" <> w1)
                                  : totoks atIsLetter
-                                    (incSourceColumn pos (T.length ws)) r1
+                                    (incSourceColumn pos (1 + T.length w1)) r1
                                _ ->
                                  Tok pos (CtrlSeq " ") ws
-                                 : totoks atIsLetter
-                                    (incSourceColumn pos (T.length ws)) r3
+                                 : totoks atIsLetter (advancePos pos ws) r3
                   | otherwise  ->
                       Tok pos (CtrlSeq (T.singleton d)) (T.pack [c,d])
                       : totoks atIsLetter (incSourceColumn pos 2) rest'
@@ -517,6 +519,12 @@ tokenize = totoks (TokenizerState False False)
          | otherwise ->
            Tok pos Symbol (T.singleton c) :
              totoks atIsLetter (incSourceColumn pos 1) rest
+
+  -- Keep tabs at one column, as in the rest of the tokenizer.
+  advancePos = T.foldl' $ \pos c ->
+    if c == '\n'
+       then setSourceColumn (incSourceLine pos 1) 1
+       else incSourceColumn pos 1
 
 isSpaceOrTab :: Char -> Bool
 isSpaceOrTab ' '  = True
