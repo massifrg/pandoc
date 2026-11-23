@@ -354,6 +354,53 @@ inlineCommand' = try $ do
   commandMap <- envInlineCommands <$> askEnv
   lookupListDefault raw names commandMap
 
+-- | Skip the arguments of a plain TeX font setup command, or keep the
+-- command as raw LaTeX if @raw_tex@ is enabled.
+fontSetup :: PandocMonad m => Text -> LP m () -> LP m Inlines
+fontSetup name args = do
+  (_, toks) <- withRaw args
+  parseRaw <- extensionEnabled Ext_raw_tex <$> getOption readerExtensions
+  return $ if parseRaw
+              then rawInline "latex" ("\\" <> name <> untokenize toks)
+              else mempty
+
+-- | Parse the rest of a font declaration, @\\font\\name=file@, which
+-- may be followed by @at@ a size or @scaled@ a factor.
+fontDeclaration :: PandocMonad m => LP m ()
+fontDeclaration = do
+  sp
+  void anyControlSeq
+  sp
+  void $ optional (symbol '=')
+  sp
+  skipMany1 (satisfyTok isFileNameTok)
+  void $ optional $ try $ do
+    sp
+    Tok _ Word keyword <- satisfyTok isWordTok
+    guard $ keyword == "at" || keyword == "scaled"
+    sp
+    magnification <|> skipMany1 (satisfyTok isSizeTok)
+ where
+  isFileNameTok (Tok _ toktype t) =
+    toktype == Word ||
+    (toktype == Symbol && t /= "{" && t /= "}" && t /= "\\")
+  isSizeTok (Tok _ toktype t) =
+    toktype == Word || (toktype == Symbol && t == ".")
+  magnification =
+    (controlSeq "magstep" *> sp *> void (satisfyTok isWordTok))
+    <|> void (controlSeq "magstephalf")
+
+-- | Parse the rest of a math family assignment such as
+-- @\\textfont\\Bbbfam=\\tenBbb@ or @\\scriptfont1=\\seveni@.
+familyFont :: PandocMonad m => LP m ()
+familyFont = do
+  sp
+  void anyControlSeq <|> void (satisfyTok isWordTok)
+  sp
+  void $ optional (symbol '=')
+  sp
+  void anyControlSeq
+
 tok :: PandocMonad m => LP m Inlines
 tok = tokWith inline
 
@@ -410,6 +457,13 @@ inlineCommands = M.unions
     , ("mbox", rawInlineOr "mbox" $ processHBox <$> tok)
     , ("hbox", rawInlineOr "hbox" $ processHBox <$> tok)
     , ("vbox", rawInlineOr "vbox" tok)
+    -- plain TeX font setup, which produces no output
+    , ("font", fontSetup "font" fontDeclaration)
+    , ("newfam", fontSetup "newfam" (void (sp *> anyControlSeq)))
+    , ("textfont", fontSetup "textfont" familyFont)
+    , ("scriptfont", fontSetup "scriptfont" familyFont)
+    , ("scriptscriptfont", fontSetup "scriptscriptfont" familyFont)
+    , ("strut", pure mempty)
     , ("lettrine", rawInlineOr "lettrine" lettrine)
     , ("(", withMathMode
         (mathInline . untokenize <$> manyTill anyTok (controlSeq ")")))
@@ -463,6 +517,8 @@ inlineCommands = M.unions
     , ("url", (\url -> linkWith ("",["uri"],[]) url "" (str url))
                         . unescapeURL . untokenize <$> bracedUrl)
     , ("nolinkurl", code . unescapeURL . untokenize <$> bracedUrl)
+    -- url
+    , ("path", code . unescapeURL . untokenize <$> bracedUrl)
     , ("href", do url <- bracedUrl
                   sp
                   link (unescapeURL $ untokenize url) "" <$> tok)
@@ -737,7 +793,7 @@ hyperlink = try $ do
 
 hyperref :: PandocMonad m => LP m Inlines
 hyperref = try $ do
-  url <- (("#" <>) . untokenize <$> try (sp *> bracketedToks <* sp))
+  url <- (("#" <>) . untokenize <$> try (bracketedToks <* sp))
        <|> untokenize <$> (bracedUrl <* bracedUrl <* bracedUrl)
   link url "" <$> tok
 
@@ -839,6 +895,7 @@ treatAsInline = Set.fromList
   , "newpage"
   , "clearpage"
   , "pagebreak"
+  , "markboth", "markright", "markleft"
   ]
 
 lookupListDefault :: (Ord k) => v -> [k] -> M.Map k v -> v
@@ -904,7 +961,7 @@ inlines = mconcat <$> many inline
 
 opt :: PandocMonad m => LP m Inlines
 opt = do
-  toks <- try (sp *> bracketedToks <* sp)
+  toks <- try (bracketedToks <* sp)
   -- now parse the toks as inlines; parseFromToks preserves any
   -- state changes (e.g. macro definitions), since an optional
   -- argument is not a TeX group
@@ -1061,7 +1118,7 @@ section (ident, classes, kvs) lvl = do
   contents <- grouped inline
   lab <- option ident $
           try (spaces >> controlSeq "label"
-               >> spaces >> untokenize <$> braced)
+               >> skipopts >> spaces >> untokenize <$> braced)
   when (lvl == 0) $
     updateState $ \st -> st{ sHasChapters = True }
   unless ("unnumbered" `elem` classes) $ do
@@ -1135,18 +1192,66 @@ parbox = try $ do
   updateState $ \st -> st{ sInTableCell = oldInTableCell }
   return res
 
+-- | The contents of an @\\hbox@ or @\\mbox@ that cannot be read as
+-- inlines, such as a @\\parbox@, read as blocks.  Contents that can be
+-- read as inlines, and any box with @raw_tex@, are left to the inline
+-- command.
+hboxBlocks :: PandocMonad m => LP m Blocks
+hboxBlocks = try $ do
+  parseRaw <- extensionEnabled Ext_raw_tex <$> getOption readerExtensions
+  guard $ not parseRaw
+  notFollowedBy (void tok)
+  oldInTableCell <- sInTableCell <$> getState
+  updateState $ \st -> st{ sInTableCell = False }
+  res <- grouped block
+  updateState $ \st -> st{ sInTableCell = oldInTableCell }
+  return res
+
+-- | A package's definition command, such as @\\newcolumntype@, which
+-- produces no output.  With @raw_tex@ it is kept as raw LaTeX.
+packageDefinition :: PandocMonad m => Text -> LP m () -> LP m Blocks
+packageDefinition name args = do
+  (_, toks) <- withRaw args
+  parseRaw <- extensionEnabled Ext_raw_tex <$> getOption readerExtensions
+  return $ if parseRaw
+              then rawBlock "latex" ("\\" <> name <> untokenize toks)
+              else mempty
+
+-- | The arguments of tcolorbox's @\\newtcolorbox@ and the commands like it:
+-- @[init options]{name}[number of arguments][default]{options}@.
+tcolorboxDefinition :: PandocMonad m => LP m ()
+tcolorboxDefinition = skipopts *> definitionArg *> skipopts *> definitionArg
+
+definitionArg :: PandocMonad m => LP m ()
+definitionArg = void (spaces *> braced)
+
 blockCommands :: PandocMonad m => M.Map Text (LP m Blocks)
-blockCommands = M.fromList
+blockCommands = M.fromList $
+   [ ("newcolumntype", packageDefinition "newcolumntype" $
+        definitionArg *> skipopts *> definitionArg)
+   ] ++
+   [ (name, packageDefinition name tcolorboxDefinition)
+   | name <- [ "newtcolorbox", "renewtcolorbox", "newtcbox", "renewtcbox"
+             , "newtcblisting", "renewtcblisting"
+             , "newtcbinputlisting", "renewtcbinputlisting" ]
+   ] ++
    [ ("par", mempty <$ skipopts)
    , ("addtocounter", addtocounter)
    , ("parbox",  parbox)
+   , ("hbox", hboxBlocks)
+   , ("mbox", hboxBlocks)
    , ("title", mempty <$ (skipopts *>
                              (grouped inline >>= addMeta "title")
                          <|> (grouped block >>= addMeta "title")))
    , ("subtitle", mempty <$ (skipopts *> tok >>= addMeta "subtitle"))
    , ("author", mempty <$ (skipopts *> authors))
    -- -- in letter class, temp. store address & sig as title, author
-   , ("address", mempty <$ (skipopts *> tok >>= addMeta "address"))
+   -- \and may separate affiliations in an address, which may also
+   -- hold block content such as several paragraphs:
+   , ("address", mempty <$ (skipopts *>
+        (tokWith (inline <|> (linebreak <$ controlSeq "and"))
+           >>= addMeta "address")
+        <|> (grouped block >>= addMeta "address")))
    , ("signature", mempty <$ (skipopts *> authors))
    , ("date", mempty <$ (skipopts *> tok >>= addMeta "date"))
    , ("newtheorem", newtheorem)
@@ -1193,7 +1298,6 @@ blockCommands = M.fromList
    , ("pfbreak*", pure horizontalRule)
    --
    , ("hrule", pure horizontalRule)
-   , ("strut", pure mempty)
    , ("rule", rule)
    , ("item", looseItem)
    , ("documentclass", skipopts *> braced *> preamble)
@@ -1369,7 +1473,7 @@ rawEnv name = do
 rawVerbEnv :: PandocMonad m => Text -> LP m Blocks
 rawVerbEnv name = do
   pos <- getPosition
-  (_, raw) <- withRaw $ verbEnv name
+  (_, raw) <- withRaw $ withVerbatimMode body
   let raw' = "\\begin{" <> name <> "}" <> untokenize raw
   exts <- getOption readerExtensions
   let parseRaw = extensionEnabled Ext_raw_tex exts
@@ -1378,6 +1482,11 @@ rawVerbEnv name = do
      else do
        report $ SkippedContent raw' pos
        return mempty
+ where
+  -- Unlike verbatim, the environment may contain a nested environment
+  -- of the same name (e.g. a tikzpicture in a tikz node), whose \end
+  -- does not end the outer one.
+  body = manyTill (void (begin_ name *> body) <|> void anyTok) (end_ name)
 
 fancyverbEnv :: PandocMonad m => Text -> LP m Blocks
 fancyverbEnv name = do
@@ -1439,12 +1548,12 @@ letterContents = do
   let addr = case lookupMeta "address" (sMeta st) of
                   Just (MetaBlocks [Plain xs]) ->
                      para $ trimInlines $ fromList xs
+                  Just (MetaBlocks addrBlocks) -> fromList addrBlocks
                   _ -> mempty
   return $ addr <> bs -- sig added by \closing
 
 figure' :: PandocMonad m => LP m Blocks
 figure' = try $ do
-  sp
   poshint <- option "" $ untokenize <$> bracketedToks
   sp
   resetCaption
@@ -1539,7 +1648,6 @@ descItem :: PandocMonad m => LP m (Inlines, [Blocks])
 descItem = do
   optional spaces1
   controlSeq "item"
-  sp
   ils <- opt
   bs <- blocks
   return (ils, [bs])
@@ -1575,7 +1683,6 @@ orderedList' = try $ do
                                ctr <- untokenize <$> braced
                                guard $ "enum" `T.isPrefixOf` ctr
                                guard $ T.all (`elem` ['i','v']) (T.drop 4 ctr)
-                               sp
                                num <- untokenize <$> braced
                                case safeRead num of
                                     Just i -> return (i + 1 :: Int)
