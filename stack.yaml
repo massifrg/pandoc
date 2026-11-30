@@ -41,9 +41,9 @@ extra-deps:
 - djot-0.1.4.3
 - emojis-0.1.6
 - git: https://github.com/jgm/texmath.git
-  commit: 452bd6cd8b94e96a67d067802deb0d29dbcbaff9
+  commit: dd46bfa8b80d06f0d1b434aac389b15681946512
 - git: https://github.com/jgm/commonmark-hs.git
-  commit: 36c8663d1536f7b096ddc6660678f1147d37f219
+  commit: c8051b3487e74198066e623b59c4d2f93c02ba75
   subdirs: [commonmark]
 
 ghc-options:
