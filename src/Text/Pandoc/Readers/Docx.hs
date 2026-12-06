@@ -78,6 +78,7 @@ import Data.List (delete, intersect)
 import qualified Data.List as L
 import Data.Char (isSpace)
 import qualified Data.Map as M
+import qualified Text.Pandoc.MetaFields as MF
 import qualified Data.Text as T
 import Data.Maybe (isJust, fromMaybe, mapMaybe)
 import qualified Data.Sequence as Seq
@@ -222,7 +223,7 @@ bodyPartsToMeta bps = do
         case M.lookup "author" mp of
           Just mv -> M.insert "author" (fixAuthors mv) mp
           Nothing -> mp
-  return $ Meta mp'
+  return $ Meta $ MF.fromList $ M.toList mp'
 
 fixAuthors :: MetaValue -> MetaValue
 fixAuthors (MetaBlocks blks) = MetaList [MetaInlines ils | Para ils <- blks]
@@ -845,9 +846,10 @@ bodyPartToBlocks' (Tbl mbsty cap grid look parts) = do
         replicate (fromIntegral colspan) (convertAlign al)
       getAlignments (Docx.Row _ cs) = concatMap getAlignment cs
       alignments = take numcols $
-                   case rows ++ hdr of
-                     [] -> repeat Pandoc.AlignDefault
-                     r : _ -> getAlignments r
+                   (case rows ++ hdr of
+                     [] -> []
+                     r : _ -> getAlignments r) ++
+                   repeat Pandoc.AlignDefault -- see #12166
 
   extStylesEnabled <- asks (isEnabled Ext_styles . docxOptions)
   let attr = case mbsty of

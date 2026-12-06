@@ -3,11 +3,11 @@
     "all-cabal-hashes": {
       "flake": false,
       "locked": {
-        "lastModified": 1794776115,
-        "narHash": "sha256-Ot0JrHutmaPU+7qz0QInhGGf2yeX03o079VI1KpmVSQ=",
+        "lastModified": 1796526357,
+        "narHash": "sha256-LnVdE1XtuEy4K9sYLJBjrRp9vPuRIcLrH6EierA+ly8=",
         "owner": "commercialhaskell",
         "repo": "all-cabal-hashes",
-        "rev": "8150a6f3f34a03195f25b31e127d3204201d677c",
+        "rev": "f734915550d267a545481cda833c35d792f8223a",
         "type": "github"
       },
       "original": {
