@@ -53,3 +53,4 @@
 !trypandoc
 !xml-light
 !windows
+**/*.stack-work

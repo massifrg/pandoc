@@ -27,6 +27,7 @@ import Control.Monad.State.Strict ( gets, modify )
 import Data.Default
 import Data.List (intersperse, union, find)
 import Data.List.NonEmpty (nonEmpty, NonEmpty(..))
+import qualified Data.Map as M
 import qualified Data.HashMap.Strict.InsOrd as OM
 import Data.Maybe (fromMaybe, mapMaybe, isNothing, isJust)
 import qualified Data.Set as Set
