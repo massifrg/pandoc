@@ -114,7 +114,7 @@ readDocx opts bytes =
     Right archive ->
       case archiveToDocxWithWarnings archive of
         Right (docx, parserWarnings) -> do
-          mapM_ (P.report . DocxParserWarning) parserWarnings
+          mapM_ P.report parserWarnings
           (meta, blks) <- docxToOutput opts docx
           return $ Pandoc meta blks
         Left docxerr -> throwError $ PandocSomeError $
@@ -278,6 +278,8 @@ parPartToText (InternalHyperLink _ _ children) =
 parPartToText (ExternalHyperLink _ _ children) =
   T.concat $ map parPartToText children
 parPartToText (Field _ children) =
+  T.concat $ map parPartToText children
+parPartToText (DirectedRuns _ children) =
   T.concat $ map parPartToText children
 parPartToText _                          = ""
 
@@ -499,6 +501,9 @@ parPartToInlines' (InternalHyperLink anchor tooltip children) = do
 parPartToInlines' (ExternalHyperLink target tooltip children) = do
   ils <- smushInlines <$> mapM parPartToInlines' children
   return $ link target tooltip ils
+parPartToInlines' (DirectedRuns dir children) = do
+  ils <- smushInlines <$> mapM parPartToInlines children
+  return $ spanWith ("", [], [("dir", dir)]) ils
 parPartToInlines' (PlainOMath exps) =
   return $ math $ writeTeX exps
 parPartToInlines' (OMathPara exps) =

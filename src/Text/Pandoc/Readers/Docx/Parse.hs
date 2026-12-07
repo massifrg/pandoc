@@ -78,7 +78,9 @@ import Data.Maybe
 import System.FilePath
 import Text.Pandoc.Readers.Docx.Util
 import Text.Pandoc.Readers.Docx.Fields
+import Text.Pandoc.Logging (LogMessage(..))
 import Text.Pandoc.Shared (filteredFilesFromArchive, safeRead)
+import Text.Parsec.Pos (initialPos)
 import qualified Text.Pandoc.UTF8 as UTF8
 import Text.TeXMath (Exp)
 import Text.TeXMath.Readers.OMML (readOMML)
@@ -92,12 +94,13 @@ import Text.Pandoc.XML.Light
       filterChild,
       filterChildrenName,
       filterElementName,
+      filterElements,
       filterElementsName,
       lookupAttrBy,
       parseXMLElement,
       elChildren,
       onlyElems,
-      QName(QName, qName),
+      QName(QName, qName, qPrefix),
       Content(Elem),
       Element(..))
 
@@ -116,7 +119,7 @@ data ReaderEnv = ReaderEnv { envNotes         :: Notes
                            }
                deriving Show
 
-data ReaderState = ReaderState { stateWarnings :: [T.Text]
+data ReaderState = ReaderState { stateWarnings :: [LogMessage]
                                , stateFldCharState :: [FldCharState]
                                }
                  deriving Show
@@ -147,12 +150,30 @@ concatMapM        :: (Monad m) => (a -> m [b]) -> [a] -> m [b]
 concatMapM f xs   =  liftM concat (mapM f xs)
 
 -- This is similar to `mapMaybe`: it maps a function returning the D
--- monad over a list, and only keeps the non-erroring return values.
-mapD :: (a -> D b) -> [a] -> D [b]
-mapD f xs =
-  let handler x = (f x >>= (\y-> return [y])) `catchError` (\_ -> return [])
+-- monad over a list of elements, and only keeps the non-erroring
+-- return values.  If an element that is dropped contains text, it
+-- is reported as skipped content.
+mapElemsD :: NameSpaces -> (Element -> D b) -> [Element] -> D [b]
+mapElemsD ns f xs =
+  let handler x = (f x >>= (\y-> return [y])) `catchError`
+                    (\_ -> [] <$ reportSkipped ns x)
   in
    concatMapM handler xs
+
+reportSkipped :: NameSpaces -> Element -> D ()
+reportSkipped ns element = do
+  let txt = T.strip $ T.concat $ map strContent $
+              filterElements (\e -> isElem ns "w" "t" e || isElem ns "m" "t" e)
+                element
+      name = elName element
+      tag = maybe "" (<> ":") (qPrefix name) <> qName name
+      snippet | T.length txt > 40 = T.take 40 txt <> "..."
+              | otherwise = txt
+  unless (T.null txt) $ do
+    path <- asks envDocXmlPath
+    modify $ \st -> st{ stateWarnings =
+      SkippedContent ("<" <> tag <> "> containing \"" <> snippet <> "\"")
+        (initialPos path) : stateWarnings st }
 
 unwrapElement :: NameSpaces -> Element -> [Element]
 unwrapElement ns element
@@ -410,6 +431,7 @@ data ParPart = PlainRun Run
              | PlainOMath [Exp]
              | OMathPara [Exp]
              | Field FieldInfo [ParPart]
+             | DirectedRuns T.Text [ParPart]                      -- direction
              deriving Show
 
 data Run = Run RunStyle [RunElem]
@@ -437,7 +459,7 @@ type CommentDate = T.Text
 archiveToDocx :: Archive -> Either DocxError Docx
 archiveToDocx archive = fst <$> archiveToDocxWithWarnings archive
 
-archiveToDocxWithWarnings :: Archive -> Either DocxError (Docx, [T.Text])
+archiveToDocxWithWarnings :: Archive -> Either DocxError (Docx, [LogMessage])
 archiveToDocxWithWarnings archive = do
   docXmlPath <- case getDocumentXmlPath archive of
     Just fp -> Right fp
@@ -469,7 +491,7 @@ archiveToDocxWithWarnings archive = do
                            }
       (eitherDoc, st) = runD (elemToDocument docElem) rEnv rState
   case eitherDoc of
-    Right doc -> Right (Docx doc, stateWarnings st)
+    Right doc -> Right (Docx doc, reverse $ stateWarnings st)
     Left e    -> Left e
 
 parseXMLFromEntry :: Entry -> Maybe Element
@@ -512,7 +534,7 @@ elemToBody ns element
     elemToBodyParts ns' el
       | qName (elName el) == "textbox-image"
       = addSplitGroupCaptioned . splitMixedParagraphs
-          <$> mapD (elemToBodyPart ns') (elChildren el)
+          <$> mapElemsD ns' (elemToBodyPart ns') (elChildren el)
       | otherwise
       = ((:[]) <$> elemToBodyPart ns' el) `catchError` (\_ -> return [])
 
@@ -811,7 +833,7 @@ elemToRow ns element | isElem ns "w" "tr" element =
                      >>= stringToInteger
     let cellElems = findChildrenByName ns "w" "tc" element
     let beforeCells = genericReplicate (fromMaybe 0 gridBefore) emptyCell
-    cells <- mapD (elemToCell ns) cellElems
+    cells <- mapElemsD ns (elemToCell ns) cellElems
     let hasTblHeader =
           case (properties >>= findChildByName ns "w" "tblHeader") of
             Nothing -> NoTblHeader
@@ -838,7 +860,7 @@ elemToCell ns element | isElem ns "w" "tc" element =
                          "continue" -> Just Continue
                          "restart" -> Just Restart
                          _ -> Nothing
-    cellContents <- mapD (elemToBodyPart ns) (elChildren element)
+    cellContents <- mapElemsD ns (elemToBodyPart ns) (elChildren element)
     let align = case cellContents of -- take alignment from first paragraph
                   Paragraph pstyle _ : _ ->
                     case justification pstyle of
@@ -929,7 +951,7 @@ elemToBodyPart ns element
     parstyle <- elemToParagraphStyle ns element
                 <$> asks envParStyles
                 <*> asks envNumbering
-    parparts <- mconcat <$> mapD (elemToParPart ns) (elChildren element)
+    parparts <- mconcat <$> mapElemsD ns (elemToParPart ns) (elChildren element)
     case pHeading parstyle of
       Nothing -> mkListItem parstyle numId lvl parparts
       Just (parstylename, lev)
@@ -966,7 +988,7 @@ elemToBodyPart ns element
                 then stripCaptionLabel
                 else id) (elChildren element)
 
-      parparts' <- mconcat <$> mapD (elemToParPart ns) children
+      parparts' <- mconcat <$> mapElemsD ns (elemToParPart ns) children
       fldCharState <- gets stateFldCharState
       modify $ \st -> st {stateFldCharState = emptyFldCharContents fldCharState}
       -- Word uses list enumeration for numbered headings, so we only
@@ -1005,7 +1027,7 @@ elemToBodyPart ns element
 
     grid'' <- grid'
     tblLook <- tblLook'
-    rows <- mapD (elemToRow ns) (elChildren element)
+    rows <- mapElemsD ns (elemToRow ns) (elChildren element)
     let grid = if null grid''
                   then let numcols = case rowsToRowspans rows of
                                        (cs@(_:_):_) -> sum (map fst cs)
@@ -1236,14 +1258,20 @@ elemToParPart' ns element
     runs <- elemToRun ns element
     return $ map PlainRun runs
 elemToParPart' ns element
+  | isElem ns "w" "dir" element || isElem ns "w" "bdo" element = do
+    children <- mconcat <$> mapElemsD ns (elemToParPart ns) (elChildren element)
+    return $ case findAttrByName ns "w" "val" element of
+      Just dir | dir == "rtl" || dir == "ltr" -> [DirectedRuns dir children]
+      _ -> children
+elemToParPart' ns element
   | Just change <- getTrackedChange ns element = do
-      runs <- mconcat <$> mapD (elemToParPart' ns) (elChildren element)
+      runs <- mconcat <$> mapElemsD ns (elemToParPart' ns) (elChildren element)
       return [ChangedRuns change runs]
 elemToParPart' ns element
   | isElem ns "w" "fldSimple" element
   , Just instr <- findAttrByName ns "w" "instr" element = do
     info <- eitherToD $ parseFieldInfo instr
-    children <- mconcat <$> mapD (elemToParPart ns) (elChildren element)
+    children <- mconcat <$> mapElemsD ns (elemToParPart ns) (elChildren element)
     return [Field info children]
 elemToParPart' ns element
   | isElem ns "w" "bookmarkStart" element
@@ -1254,7 +1282,7 @@ elemToParPart' ns element
   | isElem ns "w" "hyperlink" element
   , Just relId <- findAttrByName ns "r" "id" element = do
     location <- asks envLocation
-    children <- mconcat <$> mapD (elemToParPart ns) (elChildren element)
+    children <- mconcat <$> mapElemsD ns (elemToParPart ns) (elChildren element)
     rels <- asks envRelationships
     let tooltip = fromMaybe "" $ findAttrByName ns "w" "tooltip" element
     case lookupRelationship location relId rels of
@@ -1267,7 +1295,7 @@ elemToParPart' ns element
 elemToParPart' ns element
   | isElem ns "w" "hyperlink" element
   , Just anchor <- findAttrByName ns "w" "anchor" element = do
-    children <- mconcat <$> mapD (elemToParPart ns) (elChildren element)
+    children <- mconcat <$> mapElemsD ns (elemToParPart ns) (elChildren element)
     let tooltip = fromMaybe "" $ findAttrByName ns "w" "tooltip" element
     return [InternalHyperLink anchor tooltip children]
 elemToParPart' ns element
@@ -1295,7 +1323,7 @@ elemToCommentStart ns element
   , Just cmtId <- findAttrByName ns "w" "id" element
   , Just cmtAuthor <- findAttrByName ns "w" "author" element
   , cmtDate <- findAttrByName ns "w" "date" element = do
-      bps <- mapD (elemToBodyPart ns) (elChildren element)
+      bps <- mapElemsD ns (elemToBodyPart ns) (elChildren element)
       return [CommentStart cmtId cmtAuthor cmtDate bps]
 elemToCommentStart _ _ = throwError WrongElem
 
@@ -1346,7 +1374,7 @@ childElemToRun ns element
   , Just fnId <- findAttrByName ns "w" "id" element = do
     notes@(Notes notesNs _ _) <- asks envNotes
     case lookupFootnote fnId notes of
-      Just e -> do bps <- local (\r -> r {envLocation=InFootnote}) $ mapD (elemToBodyPart notesNs) (elChildren e)
+      Just e -> do bps <- local (\r -> r {envLocation=InFootnote}) $ mapElemsD notesNs (elemToBodyPart notesNs) (elChildren e)
                    return [Footnote bps]
       Nothing  -> return [Footnote []]
 childElemToRun ns element
@@ -1354,7 +1382,7 @@ childElemToRun ns element
   , Just enId <- findAttrByName ns "w" "id" element = do
     notes@(Notes notesNs _ _) <- asks envNotes
     case lookupEndnote enId notes of
-      Just e -> do bps <- local (\r -> r {envLocation=InEndnote}) $ mapD (elemToBodyPart notesNs) (elChildren e)
+      Just e -> do bps <- local (\r -> r {envLocation=InEndnote}) $ mapElemsD notesNs (elemToBodyPart notesNs) (elChildren e)
                    return [Endnote bps]
       Nothing  -> return [Endnote []]
 childElemToRun _ _ = throwError WrongElem
@@ -1378,7 +1406,9 @@ elemToRun ns element
     runStyle <- elemToRunStyleD ns element
     return [Run runStyle runElems]
 elemToRun ns element
-  | isElem ns "w" "customXml" element =
+  | isElem ns "w" "customXml" element
+    || isElem ns "w" "dir" element
+    || isElem ns "w" "bdo" element =
     mconcat <$> mapM (elemToRun ns) (elChildren element)
 elemToRun _ _ = throwError WrongElem
 
@@ -1487,6 +1517,23 @@ elemToRunElem ns element
   | isElem ns "w" "softHyphen" element = return SoftHyphen
   | isElem ns "w" "noBreakHyphen" element = return NoBreakHyphen
   | isElem ns "w" "sym" element = return (getSymChar ns element)
+  | isElem ns "w" "ruby" element = do
+    -- render ruby as "base(annotation)", as the HTML reader does
+    let getText name =
+          case findChildByName ns "w" name element of
+            Nothing -> return ""
+            Just e -> mconcat . map runElemText . concat <$>
+                        mapElemsD ns (elemToRunElems ns)
+                          (findChildrenByName ns "w" "r" e)
+        runElemText (TextRun t) = t
+        runElemText Tab = "\t"
+        runElemText _ = ""
+    base <- getText "rubyBase"
+    annotation <- getText "rt"
+    return $ TextRun $
+      if T.null annotation
+         then base
+         else base <> "(" <> annotation <> ")"
   | otherwise = throwError WrongElem
 
 -- The char attribute is a hex string
@@ -1520,7 +1567,7 @@ elemToRunElems ns element
                     foldr ((<|>) . (flip findAttr fontElem . qualName))
                          Nothing ["ascii", "hAnsi"]
                       >>= textToFont
-       local (setFont font) (mapD (elemToRunElem ns) (elChildren element))
+       local (setFont font) (mapElemsD ns (elemToRunElem ns) (elChildren element))
 elemToRunElems _ _ = throwError WrongElem
 
 setFont :: Maybe Font -> ReaderEnv -> ReaderEnv
