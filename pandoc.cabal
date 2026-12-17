@@ -1,6 +1,6 @@
 cabal-version:   2.4
 name:            pandoc
-version:         3.14
+version:         3.15
 build-type:      Simple
 license:         GPL-2.0-or-later
 license-file:    COPYING.md
@@ -531,10 +531,9 @@ common common-executable
 
 library xml-light
   import:        common-options
-  build-depends: conduit               >= 1.3      && < 1.4,
+  build-depends: bytestring            >= 0.11     && < 0.13,
+                 fast-xml              >= 0.2      && < 0.3,
                  xml                   >= 1.3.12   && < 1.4,
-                 xml-conduit           >= 1.9.1.1  && < 1.11,
-                 xml-types             >= 0.3      && < 0.4,
                  containers            >= 0.6.0.1  && < 0.9,
                  text                  >= 2.0      && < 2.2,
                  text-builder          >= 1.0      && < 1.1
@@ -560,16 +559,16 @@ library
                  blaze-markup          >= 0.8      && < 0.9,
                  bytestring            >= 0.9      && < 0.13,
                  case-insensitive      >= 1.2      && < 1.3,
-                 citeproc              >= 0.14.2   && < 0.15,
-                 commonmark            >= 0.3.2    && < 0.4,
-                 commonmark-extensions >= 0.2.8    && < 0.3,
-                 commonmark-pandoc     >= 0.3.0.2  && < 0.4,
+                 citeproc              >= 0.14.3  && < 0.15,
+                 commonmark            >= 0.4      && < 0.5,
+                 commonmark-extensions >= 0.3      && < 0.4,
+                 commonmark-pandoc     >= 0.3.1    && < 0.4,
                  containers            >= 0.6.0.1  && < 0.9,
                  crypton               >= 1.0      && < 2.4,
                  data-default          >= 0.4      && < 0.9,
                  deepseq               >= 1.3      && < 1.6,
                  directory             >= 1.2.5    && < 1.4,
-                 doclayout             >= 0.6      && < 0.7,
+                 doclayout             >= 0.6.1    && < 0.7,
                  doctemplates          >= 0.12     && < 0.13,
                  emojis                >= 0.1.6    && < 0.2,
                  exceptions            >= 0.8      && < 0.11,
@@ -590,13 +589,13 @@ library
                  random                >= 1.2      && < 1.4,
                  safe                  >= 0.3.18   && < 0.4,
                  scientific            >= 0.3      && < 0.4,
-                 skylighting           >= 0.16.1   && < 0.17,
-                 skylighting-core      >= 0.16.1   && < 0.17,
+                 skylighting           >= 0.16.1.1 && < 0.17,
+                 skylighting-core      >= 0.16.1.1 && < 0.17,
                  split                 >= 0.2      && < 0.3,
                  syb                   >= 0.1      && < 0.8,
                  tagsoup               >= 0.14.6   && < 0.15,
                  temporary             >= 1.1      && < 1.4,
-                 texmath               >= 0.13.3.5 && < 0.14,
+                 texmath               >= 0.13.5   && < 0.14,
                  text                  >= 2.0      && < 2.2,
                  text-conversions      >= 0.3      && < 0.4,
                  time                  >= 1.5      && < 1.17,
@@ -608,7 +607,7 @@ library
                  zip-archive           >= 0.5      && < 0.6,
                  zlib                  >= 0.6      && < 0.8,
                  xml                   >= 1.3.12   && < 1.4,
-                 typst                 >= 0.12.1   && < 0.13,
+                 typst                 >= 0.12.3   && < 0.13,
                  vector                >= 0.12     && < 0.14,
                  djot                  >= 0.1.4.3  && < 0.2,
                  asciidoc              >= 0.1.1    && < 0.2
