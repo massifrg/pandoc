@@ -590,8 +590,8 @@ library
                  random                >= 1.2      && < 1.4,
                  safe                  >= 0.3.18   && < 0.4,
                  scientific            >= 0.3      && < 0.4,
-                 skylighting           >= 0.16     && < 0.17,
-                 skylighting-core      >= 0.16     && < 0.17,
+                 skylighting           >= 0.16.1   && < 0.17,
+                 skylighting-core      >= 0.16.1   && < 0.17,
                  split                 >= 0.2      && < 0.3,
                  syb                   >= 0.1      && < 0.8,
                  tagsoup               >= 0.14.6   && < 0.15,
@@ -626,7 +626,7 @@ library
                  http-client           >= 0.4.30   && < 0.8,
                  http-client-tls       >= 0.2.4    && < 0.5,
                  network               >= 2.6      && < 3.3,
-                 tls                   >= 2.0.1    && < 2.7
+                 tls                   >= 2.0.1    && < 2.8
   hs-source-dirs:  src
 
   exposed-modules: Text.Pandoc,

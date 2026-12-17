@@ -1,3 +1,4 @@
+{-# OPTIONS_GHC -fspecialise-aggressively #-}
 {-# LANGUAGE OverloadedStrings     #-}
 {-# LANGUAGE PatternGuards         #-}
 {-# LANGUAGE ScopedTypeVariables   #-}
@@ -24,7 +25,6 @@ module Text.Pandoc.Readers.LaTeX ( readLaTeX,
 import Control.Applicative (many, optional, (<|>))
 import Control.Monad
 import Control.Monad.Except (throwError)
-import Control.Monad.Reader (runReaderT)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Char (isDigit, isLetter, isAlphaNum, toUpper, chr)
 import Data.Default
@@ -39,7 +39,7 @@ import Skylighting (defaultSyntaxMap)
 import System.FilePath (addExtension, replaceExtension, takeExtension)
 import Text.Collate.Lang (renderLang)
 import Text.Pandoc.Builder as B
-import Text.Pandoc.Class (PandocPure, PandocMonad (..), getResourcePath,
+import Text.Pandoc.Class (PandocIO, PandocPure, PandocMonad (..), getResourcePath,
                           readFileFromDirs, report,
                           setResourcePath, getZonedTime)
 import Data.Time (ZonedTime(..), LocalTime(..), showGregorian)
@@ -86,9 +86,10 @@ readLaTeX :: (PandocMonad m, ToSources a)
           => ReaderOptions -- ^ Reader options
           -> a             -- ^ Input to parse
           -> m Pandoc
+{-# SPECIALIZE readLaTeX :: ToSources a => ReaderOptions -> a -> PandocIO Pandoc #-}
 readLaTeX opts ltx = do
   let sources = toSources ltx
-  parsed <- flip runReaderT latexEnv $
+  parsed <- flip runEnvT latexEnv $
                runParserT parseLaTeX def{ sOptions = opts } "source"
                (TokStream False (tokenizeSources sources))
   case parsed of
@@ -492,6 +493,15 @@ inlineCommands = M.unions
     , ("rule", notLineWidthRule *>
                rawInlineOr "rule" (mempty <$ (skipopts *> tok *> tok)))
     , ("centerline", trimInlines <$> (skipopts *> tok))
+    -- graphicx and adjustbox boxes: keep the contents
+    , ("resizebox", rawInlineOr "resizebox" $ boxArg *> boxArg *> boxContents)
+    , ("resizebox*", rawInlineOr "resizebox*" $
+        boxArg *> boxArg *> boxContents)
+    , ("scalebox", rawInlineOr "scalebox" $ boxArg *> skipopts *> boxContents)
+    , ("rotatebox", rawInlineOr "rotatebox" $
+        skipopts *> boxArg *> boxContents)
+    , ("reflectbox", rawInlineOr "reflectbox" boxContents)
+    , ("adjustbox", rawInlineOr "adjustbox" $ boxArg *> boxContents)
     , ("lettrine", rawInlineOr "lettrine" lettrine)
     , ("(", withMathMode
         (mathInline . untokenize <$> manyTill anyTok (controlSeq ")")))
@@ -1128,13 +1138,18 @@ insertIncluded f = do
   setInput $ contents <> ts
 
 authors :: PandocMonad m => LP m ()
-authors = try $ do
+authors = andList "author"
+
+-- | A group whose parts, separated by @\\and@, are added to the
+-- metadata field as a list.
+andList :: PandocMonad m => Text -> LP m ()
+andList field = try $ do
   bgroup
-  let oneAuthor = blocksToInlines' . B.toList . mconcat <$>
-                    many1 (notFollowedBy (controlSeq "and") *> block)
-  auths <- sepBy oneAuthor (controlSeq "and")
+  let onePart = blocksToInlines' . B.toList . mconcat <$>
+                  many1 (notFollowedBy (controlSeq "and") *> block)
+  parts <- sepBy onePart (controlSeq "and")
   egroup
-  addMeta "author" (map trimInlines auths)
+  addMeta field (map trimInlines parts)
 
 looseItem :: PandocMonad m => LP m Blocks
 looseItem = do
@@ -1278,8 +1293,13 @@ parbox :: PandocMonad m => LP m Blocks
 parbox = try $ do
   skipopts
   braced -- size
+  blockGroup
+
+-- | A group read as blocks, as the contents of a box.  @\\@ in it is a
+-- line break even inside a table cell (see #5711).
+blockGroup :: PandocMonad m => LP m Blocks
+blockGroup = do
   oldInTableCell <- sInTableCell <$> getState
-  -- see #5711
   updateState $ \st -> st{ sInTableCell = False }
   res <- grouped block
   updateState $ \st -> st{ sInTableCell = oldInTableCell }
@@ -1295,11 +1315,7 @@ hboxBlocks = try $ do
   parseRaw <- extensionEnabled Ext_raw_tex <$> getOption readerExtensions
   guard $ not parseRaw
   notFollowedBy (void tok)
-  oldInTableCell <- sInTableCell <$> getState
-  updateState $ \st -> st{ sInTableCell = False }
-  res <- grouped block
-  updateState $ \st -> st{ sInTableCell = oldInTableCell }
-  return res
+  blockGroup
 
 -- | The contents of a text font command such as @\\textit@ that
 -- cannot be read as inlines, such as a list, read as blocks with the
@@ -1345,6 +1361,32 @@ messageCommands =
 messageArgs :: PandocMonad m => Int -> LP m ()
 messageArgs n = void $ count n braced
 
+-- | Skip an argument of a box command, such as the width of
+-- @\\resizebox@.
+boxArg :: PandocMonad m => LP m ()
+boxArg = void braced
+
+-- | The contents of a box command such as @\\scalebox@ in an inline
+-- context.  A box is set in horizontal mode, where a paragraph break
+-- does nothing, so blank lines are read as spaces.  Contents that are
+-- not inline, such as a @tikzpicture@, are skipped.
+boxContents :: PandocMonad m => LP m Inlines
+boxContents = boxInlines <|> (mempty <$ braced)
+
+-- | The contents of a box command read as inlines, with blank lines
+-- read as spaces.
+boxInlines :: PandocMonad m => LP m Inlines
+boxInlines = try (tokWith (inline <|> paragraphBreak))
+  where paragraphBreak = space <$ try (newlineTok *> skipMany1 blankline)
+
+-- | Parse the contents of a box command such as @\\resizebox@ as
+-- blocks when they cannot be read as inlines, e.g. a table or a
+-- @\\parbox@.  Contents that can be read as inlines are left to the
+-- inline command, so that a box at the start of a paragraph does not
+-- end the paragraph.
+boxBlocks :: PandocMonad m => LP m Blocks
+boxBlocks = try $ notFollowedBy (void boxInlines) *> blockGroup
+
 blockCommands :: PandocMonad m => M.Map Text (LP m Blocks)
 blockCommands = M.fromList $
    [ ("newcolumntype", packageDefinition "newcolumntype" $
@@ -1364,11 +1406,18 @@ blockCommands = M.fromList $
    , ("vbox", notFollowedBy (void vboxInlines) *> hboxBlocks)
    , ("hbox", hboxBlocks)
    , ("mbox", hboxBlocks)
+   , ("resizebox", boxArg *> boxArg *> boxBlocks)
+   , ("scalebox", boxArg *> skipopts *> boxBlocks)
+   , ("rotatebox", skipopts *> boxArg *> boxBlocks)
+   , ("reflectbox", boxBlocks)
+   , ("adjustbox", boxArg *> boxBlocks)
    , ("title", mempty <$ (skipopts *>
                              (grouped inline >>= addMeta "title")
                          <|> (grouped block >>= addMeta "title")))
    , ("subtitle", mempty <$ (skipopts *> tok >>= addMeta "subtitle"))
    , ("author", mempty <$ (skipopts *> authors))
+   -- \and separates institutes, as in the aa and llncs classes:
+   , ("institute", mempty <$ (skipopts *> andList "institute"))
    -- -- in letter class, temp. store address & sig as title, author
    -- \and may separate affiliations in an address, which may also
    -- hold block content such as several paragraphs:
@@ -1379,7 +1428,8 @@ blockCommands = M.fromList $
    , ("signature", mempty <$ (skipopts *> authors))
    , ("date", mempty <$ (skipopts *> (tok >>= addMeta "date")
                           <|> (grouped block >>= addMeta "date")))
-   , ("newtheorem", newtheorem)
+   , ("newtheorem", newtheorem True)
+   , ("newtheorem*", newtheorem False)
    , ("theoremstyle", theoremstyle)
    -- KOMA-Script metadata commands
    , ("extratitle", mempty <$ (skipopts *> tok >>= addMeta "extratitle"))
@@ -1504,6 +1554,8 @@ environments = M.union (tableEnvironments block inline) $
    , ("letter", env "letter" letterContents)
    , ("minipage", divWith ("",["minipage"],[]) <$>
        env "minipage" (skipopts *> spaces *> optional braced *> spaces *> blocks))
+   , ("adjustbox", divWith ("",["adjustbox"],[]) <$>
+       env "adjustbox" (boxArg *> blocks))
    , ("figure", env "figure" figure')
    , ("figure*", env "figure*" figure')
    , ("subfigure", env "subfigure" $ skipopts *> tok *> figure')

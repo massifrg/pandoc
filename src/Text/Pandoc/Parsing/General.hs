@@ -1,3 +1,4 @@
+{-# OPTIONS_GHC -fexpose-all-unfoldings #-}
 {-# LANGUAGE BangPatterns               #-}
 {-# LANGUAGE FlexibleContexts           #-}
 {-# LANGUAGE OverloadedStrings          #-}
@@ -13,6 +14,7 @@ Parser combinators for pandoc format readers.
 module Text.Pandoc.Parsing.General
   ( (<+?>)
   , anyLine
+  , peekChar
   , anyLineNewline
   , blankline
   , blanklines
@@ -166,6 +168,13 @@ textStr :: (Stream s m Char, UpdateSourcePos s Char)
         => Text -> ParsecT s u m Text
 textStr t = string (T.unpack t) $> t
 
+-- | Efficiently inspect next character in the input stream.
+peekChar :: Monad m => ParsecT Sources u m (Maybe Char)
+peekChar = do
+  Sources inp <- getInput
+  return $! go inp
+ where go ((_, t) : rest) = maybe (go rest) (Just . fst) (T.uncons t)
+       go [] = Nothing
 
 -- | Parse any line of text, returning the contents without the
 -- final newline.
@@ -342,6 +351,11 @@ isSpaceChar _    = False
 skipSpaces :: (Stream s m Char, UpdateSourcePos s Char)
            => ParsecT s st m ()
 skipSpaces = skipMany spaceChar
+{-# NOINLINE [1] skipSpaces #-}
+
+{-# RULES
+"skipSpaces/Sources" skipSpaces = void (takeWhileP (\c -> c == ' ' || c == '\t'))
+  #-}
 
 -- | Skips zero or more spaces or tabs, then reads a newline.
 blankline :: (Stream s m Char, UpdateSourcePos s Char)
@@ -386,9 +400,14 @@ gobbleAtMostSpaces :: (HasReaderOptions st, Monad m)
 gobbleAtMostSpaces 0 = return 0
 gobbleAtMostSpaces n
   | n < 0     = Prelude.fail "gobbleAtMostSpaces called with negative number"
-  | otherwise = option 0 $ do
-      char ' ' <|> eatOneSpaceOfTab
-      (+ 1) <$> gobbleAtMostSpaces (n - 1)
+  | otherwise = do
+      Sources inp <- getInput
+      case inp of
+        ((_, t) : _) | Just (c, _) <- T.uncons t, c /= ' ', c /= '\t'
+          -> return 0
+        _ -> option 0 $ do
+          char ' ' <|> eatOneSpaceOfTab
+          (+ 1) <$> gobbleAtMostSpaces (n - 1)
 
 -- | Parses material enclosed between start and end parsers.
 enclosed :: (Show end, Stream s m Char, UpdateSourcePos s Char)

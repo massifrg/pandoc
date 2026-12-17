@@ -1,3 +1,4 @@
+{-# OPTIONS_GHC -fexpose-all-unfoldings #-}
 {- |
    Module      : Text.Pandoc.Parsing
    Copyright   : Copyright (C) 2006-2024 John MacFarlane
@@ -14,6 +15,7 @@ module Text.Pandoc.Parsing ( module Text.Pandoc.Sources,
                              countChar,
                              textStr,
                              anyLine,
+                             peekChar,
                              anyLineNewline,
                              indentWith,
                              manyChar,
@@ -93,6 +95,7 @@ module Text.Pandoc.Parsing ( module Text.Pandoc.Sources,
                              defaultParserState,
                              HeaderType (..),
                              ParserContext (..),
+                             UnclosedHtml (..),
                              QuoteContext (..),
                              HasQuoteContext (..),
                              NoteTable,
@@ -259,6 +262,7 @@ import Text.Pandoc.Parsing.General
     ( readWithM,
       (<+?>),
       anyLine,
+      peekChar,
       anyLineNewline,
       blankline,
       blanklines,
@@ -349,6 +353,7 @@ import Text.Pandoc.Parsing.State
       NoteTable',
       ParserContext(..),
       ParserState(..),
-      SubstTable )
+      SubstTable,
+      UnclosedHtml(..) )
 import Text.Pandoc.Parsing.Future
     ( askF, asksF, returnF, runF, Future(..) )
