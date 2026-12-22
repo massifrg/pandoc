@@ -128,12 +128,24 @@ extractMain bs =
      | Just "main" <- lookup "role" kvs = [b]
    getMain _ = []
 
--- | Evaluate each tag's fields as the parser reaches it. tagsoup builds
--- them lazily from its own intermediate data, which would otherwise stay
--- alive until the whole document has been converted.
+-- | Evaluate the list of tags, and each tag's fields, before parsing.
+-- tagsoup builds the fields lazily from its own intermediate data,
+-- which would otherwise stay alive until the whole document has been
+-- converted.  And if the list were evaluated as the parser consumes
+-- it, each of its cells would be created after the one before it had
+-- been promoted to the old generation of the garbage collector, so
+-- the cells and tags would be promoted too, making GC much more
+-- expensive.
 forceTags :: [Tag Text] -> [Tag Text]
-forceTags = foldr (\t ts -> forceTag t `seq` (t : ts)) []
+forceTags ts = go ts `seq` ts
  where
+  -- Each tag must be evaluated before the rest of the list, so that
+  -- tagsoup's intermediate data can be freed as we go.  (With
+  -- @foldr (\t r -> forceTag t `seq` r)@, GHC may evaluate the rest
+  -- of the list first, since 'seq' doesn't fix the order; some
+  -- optimizations of the reader made it do so.)
+  go [] = ()
+  go (t:rest) = case forceTag t of () -> go rest
   forceTag t = case t of
     TagOpen n as   -> n `seq` foldr (\(k, v) r -> k `seq` v `seq` r) () as
     TagClose n     -> n `seq` ()
@@ -151,23 +163,32 @@ stripPrefix (TagOpen s as) = TagOpen (T.takeWhileEnd (/=':') s) as
 stripPrefix (TagClose s)   = TagClose (T.takeWhileEnd (/=':') s)
 stripPrefix x = x
 
+-- A pure walk, since a monadic walk in the parser monad is costly
+-- for large documents.
 replaceNotes :: PandocMonad m => [Block] -> TagParser m [Block]
 replaceNotes bs = do
-  notes <- noteTable <$> getState
-  walkM (replaceNotes' notes) bs
+  st <- getState
+  let notes = noteTable st
+  let refPos = noteRefPos st
+  let missingRef (RawInline (Format "noteref") ref)
+        | ref `M.notMember` notes = [ref]
+      missingRef _ = []
+  -- eNoteref records the position of every note reference, so if
+  -- none was recorded, there is nothing to replace:
+  if M.null refPos
+     then return bs
+     else do
+       unless (M.null (refPos `M.difference` notes)) $
+         for_ (query missingRef bs) $ \ref -> do
+           -- the current position is at the end of the document by now:
+           pos <- maybe getPosition pure $ M.lookup ref refPos
+           logMessage $ ReferenceNotFound ref pos
+       return $ walk (replaceNote notes) bs
 
-replaceNotes' :: PandocMonad m
-              => M.Map Text Blocks -> Inline -> TagParser m Inline
-replaceNotes' noteTbl (RawInline (Format "noteref") ref) =
-  maybe warnNotFound (pure . Note . B.toList) $ M.lookup ref noteTbl
- where
-  warnNotFound = do
-    -- use the position of the noteref, if we recorded one; the
-    -- current position is at the end of the document by now:
-    pos <- M.lookup ref . noteRefPos <$> getState >>= maybe getPosition pure
-    logMessage $ ReferenceNotFound ref pos
-    pure (Note [])
-replaceNotes' _ x = pure x
+replaceNote :: M.Map Text Blocks -> Inline -> Inline
+replaceNote noteTbl (RawInline (Format "noteref") ref) =
+  Note $ maybe [] B.toList $ M.lookup ref noteTbl
+replaceNote _ x = x
 
 setInChapter :: PandocMonad m => HTMLParser m s a -> HTMLParser m s a
 setInChapter = local (\s -> s {inChapter = True})
@@ -180,18 +201,21 @@ setInListItem :: PandocMonad m => HTMLParser m s a -> HTMLParser m s a
 setInListItem = local (\s -> s {inListItem = True})
 
 pHtml :: PandocMonad m => TagParser m Blocks
-pHtml = do
-  (TagOpen "html" attr) <- lookAhead pAny
-  for_ (lookup "lang" attr <|> lookup "xml:lang" attr) $
-    updateState . B.setMeta "lang" . B.text
-  pInTags "html" block
+pHtml = pDocumentElement "html"
 
 pBody :: PandocMonad m => TagParser m Blocks
-pBody = do
-  (TagOpen "body" attr) <- lookAhead pAny
+pBody = pDocumentElement "body"
+
+-- | Parses an @html@ or @body@ element.  Unlike 'pInTags', this
+-- doesn't use 'try', which would keep all the tags of the document
+-- alive (for backtracking) until the element has been parsed.
+-- Backtracking isn't needed, since 'block' doesn't fail on any tag.
+pDocumentElement :: PandocMonad m => Text -> TagParser m Blocks
+pDocumentElement name = do
+  TagOpen _ attr <- pSatisfy (matchTagOpen name [])
   for_ (lookup "lang" attr <|> lookup "xml:lang" attr) $
     updateState . B.setMeta "lang" . B.text
-  pInTags "body" block
+  mconcat <$> manyTill block (pCloses name <|> eof)
 
 pHead :: PandocMonad m => TagParser m Blocks
 pHead = pInTags "head" $ pTitle <|> pMetaTag <|> pBaseTag <|> (mempty <$ pAny)
@@ -536,11 +560,13 @@ isDivLike "aside"   = True
 isDivLike _         = False
 
 pDiv :: PandocMonad m => TagParser m Blocks
-pDiv = try $ do
+pDiv = do
   guardEnabled Ext_native_divs
-  TagOpen tag attr' <- lookAhead $ pSatisfy $ tagOpen isDivLike (const True)
+  TagOpen tag attr' <- pSatisfy $ tagOpen isDivLike (const True)
   let (ident, classes, kvs) = toAttr attr'
-  contents <- pInTags tag block
+  -- no 'try' here, since a div may contain the whole document
+  -- (see 'pDocumentElement'):
+  contents <- mconcat <$> manyTill block (pCloses tag <|> eof)
   let contents' = case B.unMany contents of
                     Header lev (hident,hclasses,hkvs) ils Seq.:<| rest
                         | hident == ident ->
@@ -792,7 +818,7 @@ pSelfClosing f g = do
   return open
 
 pQ :: PandocMonad m => TagParser m Inlines
-pQ = do
+pQ = try $ do
   TagOpen _ attrs <- pSatisfy $ tagOpenLit "q" (const True)
   case lookup "cite" attrs of
     Just url -> do
@@ -825,7 +851,7 @@ pSubscript :: PandocMonad m => TagParser m Inlines
 pSubscript = pInlinesInTags "sub" B.subscript
 
 pSpanLike :: PandocMonad m => Text -> TagParser m Inlines
-pSpanLike tagName = do
+pSpanLike tagName = try $ do
   TagOpen _ attrs <- pSatisfy $ tagOpenLit tagName (const True)
   let (ids, cs, kvs) = toAttr attrs
   content <- mconcat <$> manyTill inline (pCloses tagName <|> eof)

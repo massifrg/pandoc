@@ -48,9 +48,8 @@ import Numeric (showFFloat)
 import Text.Pandoc.Definition
 import Text.Pandoc.Options
 import qualified Text.Pandoc.UTF8 as UTF8
-import Text.Pandoc.XML.Light hiding (Attr)
+import qualified Text.Pandoc.XML.Compact as XC
 import qualified Data.Text as T
-import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Encoding as TE
 import Control.Applicative
 import qualified Data.Attoparsec.ByteString as AW
@@ -572,18 +571,23 @@ getSize img =
 
 svgSize :: WriterOptions -> ByteString -> Maybe ImageSize
 svgSize opts img = do
-  doc <- either (const mzero) return $ parseXMLElement
-                                     $ TL.fromStrict $ UTF8.toText $ dropBOM img
+  doc <- either (const mzero) return $ XC.parseXMLElement
+                                     $ UTF8.toText $ dropBOM img
   let viewboxSize = do
-        vb <- findAttrBy (== QName "viewBox" Nothing Nothing) doc
+        vb <- XC.findAttr "viewBox" doc
         -- per the SVG spec, the numbers are separated by whitespace
         -- and/or a comma, and may be fractional:
-        [_,_,w,h] <- mapM safeRead $ T.words $
+        [_,_,w,h] <- mapM (safeRead . addZero) $ T.words $
                        T.map (\c -> if c == ',' then ' ' else c) vb
         return (floor (w :: Double), floor (h :: Double))
+      -- read can't parse a number like -.333 or .5 without the leading zero
+      addZero t
+        | Just rest <- T.stripPrefix "-." t = "-0." <> rest
+        | Just rest <- T.stripPrefix "." t = "0." <> rest
+        | otherwise = t
   let dpi = fromIntegral $ writerDpi opts
   let dirToInt dir = do
-        dim <- findAttrBy (== QName dir Nothing Nothing) doc >>= lengthToDim
+        dim <- XC.findAttr dir doc >>= lengthToDim
         case dim of
            Percent _ -> mzero
            _ -> pure $ inPixel opts dim

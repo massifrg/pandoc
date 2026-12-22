@@ -25,11 +25,10 @@ module Text.Pandoc.Readers.Docx.Util (
                                       ) where
 
 import Data.List (partition)
-import Text.Pandoc.XML.Light
+import Text.Pandoc.XML.Compact.Element
 import Text.Pandoc.Readers.OOXML.Shared
   (NameSpaces, elemName, isElem, elemToNameSpaces,
    findChildByName, findChildrenByName, findElementByName, findAttrByName)
-
 
 -- | Removes child elements that satisfy a given condition.
 -- Returns the modified element and the list of removed children.
