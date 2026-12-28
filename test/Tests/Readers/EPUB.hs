@@ -13,12 +13,16 @@ module Tests.Readers.EPUB (tests) where
 
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.Text as T
+import System.FilePath ((</>), normalise)
 import Test.Tasty
 import Test.Tasty.HUnit
 import qualified Text.Pandoc.Class as P
+import Text.Pandoc.Error (PandocError (PandocParseError))
+import Text.Pandoc.Logging (LogMessage (CouldNotFetchResource))
 import Text.Pandoc.MediaBag (MediaBag, mediaDirectory)
 import Text.Pandoc.Options
 import Text.Pandoc.Readers.EPUB
+import Text.Pandoc.Shared (stringify)
 
 getMediaBag :: FilePath -> IO MediaBag
 getMediaBag fp = do
@@ -67,6 +71,45 @@ epub2CoverBag = [("image/cover.jpg","image/jpeg",9713)]
 epub2NoCoverBag :: [(String, String, Int)]
 epub2NoCoverBag = []
 
+testRootfileSelection :: TestTree
+testRootfileSelection = testCase "PDF rootfile before OPF rootfile" $ do
+  bs <- BL.readFile "epub/rootfile-pdf-first.epub"
+  doc <- P.runIOorExplode $ readEPUB def bs
+  let text = stringify doc
+  assertBool "package title not read" $
+    T.pack "Pandoc EPUB Test" `T.isInfixOf` text
+  assertBool "spine content not read" $
+    T.pack "Pandoc EPUB2 Test" `T.isInfixOf` text
+
+testEncryptedChapter :: TestTree
+testEncryptedChapter = testCase "encrypted chapter produces reader error" $ do
+  bs <- BL.readFile "epub/encrypted-chapter.epub"
+  result <- P.runIO $ readEPUB def bs
+  case result of
+    Left (PandocParseError msg) -> do
+      assertBool "error mentions unsupported encrypted ZIP entry" $
+        T.pack "Unsupported encrypted ZIP entry" `T.isInfixOf` msg
+      assertBool "error names the encrypted entry" $
+        T.pack "OEBPS/content.xhtml" `T.isInfixOf` msg
+    Left e -> assertFailure $ "unexpected reader error: " ++ show e
+    Right _ -> assertFailure "expected a reader error for encrypted chapter"
+
+testEncryptedImage :: TestTree
+testEncryptedImage = testCase "encrypted image is skipped with a warning" $ do
+  bs <- BL.readFile "epub/encrypted-image.epub"
+  outcome <- P.runIO $ do
+    doc <- readEPUB def bs
+    logs <- P.getLog
+    return (doc, logs)
+  case outcome of
+    Right (_, logs) -> do
+      let imagePath = T.pack $ normalise ("OEBPS" </> "image.png")
+          warnings = [msg | CouldNotFetchResource fp msg <- logs
+                           , imagePath `T.isInfixOf` fp]
+      assertBool "expected warning about encrypted image" $
+        any (T.pack "encrypted ZIP entry" `T.isInfixOf`) warnings
+    Left e -> assertFailure $ "unexpected reader error: " ++ show e
+
 tests :: [TestTree]
 tests =
   [ testGroup "EPUB Mediabag"
@@ -82,5 +125,12 @@ tests =
       (testMediaBag "epub/epub2_cover.epub" epub2CoverBag),
       testCase "EPUB2 no cover bag"
       (testMediaBag "epub/epub2_no_cover.epub" epub2NoCoverBag)
+    ]
+  , testGroup "EPUB rootfile selection"
+    [ testRootfileSelection
+    ]
+  , testGroup "EPUB encrypted entries"
+    [ testEncryptedChapter
+    , testEncryptedImage
     ]
   ]

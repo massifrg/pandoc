@@ -337,6 +337,12 @@ tests = [ testGroup "document"
             "footnotes and endnotes"
             "docx/notes.docx"
             "docx/notes.native"
+          , testCompareWithOpts
+            defopts{readerExtensions =
+              enableExtension Ext_endnotes (readerExtensions defopts)}
+            "footnotes and endnotes with endnotes extension"
+            "docx/notes.docx"
+            "docx/notes-endnotes.native"
           , testCompare
             "links in footnotes and endnotes"
             "docx/link_in_notes.docx"

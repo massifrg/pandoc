@@ -1,3 +1,4 @@
+{-# OPTIONS_GHC -fexpose-all-unfoldings #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {- |
@@ -32,7 +33,7 @@ import Text.TeXMath (DisplayType (..), readTeX, writePandoc)
 import Text.Pandoc.Sources (ToSources(..))
 import qualified Text.TeXMath.Readers.MathML.EntityMap as MathMLEntityMap
 import Safe (lastMay)
-import Control.Monad (guard, mplus, mzero, unless, when, void)
+import Control.Monad ((<$!>), guard, mplus, mzero, unless, when, void)
 import Control.Monad.Trans (lift)
 import Data.Char (isAlpha, isAlphaNum, isSpace)
 import qualified Data.Map as M
@@ -129,7 +130,7 @@ inline = do
 
 -- | Read the rest of the input as inlines.
 inlines :: PandocMonad m => OrgParser m (F Inlines)
-inlines = trimInlinesF . mconcat <$> many1 inline
+inlines = trimInlinesF . mconcat <$!> many1 inline
 
 -- treat these as potentially non-text when parsing inline:
 specialChars :: [Char]
@@ -175,9 +176,8 @@ isStrEnd c = case c of
 
 
 whitespace :: PandocMonad m => OrgParser m (F Inlines)
-whitespace = pure B.space <$ skipMany1 spaceChar
-                          <* updateLastPreCharPos
-                          <* updateLastForbiddenCharPos
+whitespace = pure B.space <$ takeWhile1P (\c -> c == ' ' || c == '\t')
+                          <* updateLastPreAndForbiddenCharPos
              <?> "whitespace"
 
 linebreak :: PandocMonad m => OrgParser m (F Inlines)
@@ -304,11 +304,11 @@ rawAffix isPrefix = snd <$> withRaw
 
 citePrefix :: PandocMonad m => OrgParser m (F Inlines)
 citePrefix =
-  rawAffix True >>= parseFromString (trimInlinesF . mconcat <$> many inline)
+  rawAffix True >>= parseFromString (trimInlinesF . mconcat <$!> many inline)
 
 citeSuffix :: PandocMonad m => OrgParser m (F Inlines)
 citeSuffix =
-  rawAffix False >>= parseFromString (mconcat <$> many inline)
+  rawAffix False >>= parseFromString (mconcat <$!> many inline)
 
 citeStyle :: PandocMonad m => OrgParser m (CiteStyle, [CiteVariant])
 citeStyle = do
@@ -419,9 +419,9 @@ linkLikeOrgRefCite = try $ do
   mode <- orgRefCiteMode
   key  <- orgRefCiteKey
   _    <- string "]["
-  pre  <- trimInlinesF . mconcat <$> manyTill inline (try $ string "::")
+  pre  <- trimInlinesF . mconcat <$!> manyTill inline (try $ string "::")
   spc  <- option False (True <$ spaceChar)
-  suf  <- trimInlinesF . mconcat <$> manyTill inline (try $ string "]]")
+  suf  <- trimInlinesF . mconcat <$!> manyTill inline (try $ string "]]")
   return $ do
     pre' <- pre
     suf' <- suf
@@ -472,7 +472,7 @@ inlineNote = try $ do
   string "[fn:"
   ref <- takeWhileP (\c -> isAlphaNum c || c == '-' || c == '_')
   char ':'
-  note <- fmap B.para . trimInlinesF . mconcat <$> many1Till inline (char ']')
+  note <- fmap B.para . trimInlinesF . mconcat <$!> many1Till inline (char ']')
   unless (T.null ref) $
        addToNotesTable ("fn:" <> ref, note)
   return $ B.note <$> note
@@ -501,7 +501,7 @@ explicitOrImageLink = try $ do
   char '['
   srcF   <- applyCustomLinkFormat =<< possiblyEmptyLinkTarget
   descr  <- enclosedRaw (char '[') (char ']')
-  titleF <- parseFromString (mconcat <$> many inline) descr
+  titleF <- parseFromString (mconcat <$!> many inline) descr
   char ']'
   return $ do
     src <- srcF
@@ -524,8 +524,9 @@ selflinkOrImage = try $ do
                       else returnF $ B.link nonDocTgt "" (B.str target)
 
 plainLink :: PandocMonad m => OrgParser m (F Inlines)
-plainLink = try $ do
-  (orig, src) <- uri
+plainLink = do
+  nextWordContains (== ':')  -- fast rejection
+  (orig, src) <- try uri
   returnF $ B.link src "" (B.str orig)
 
 angleLink :: PandocMonad m => OrgParser m (F Inlines)
@@ -691,9 +692,12 @@ updatePositions :: PandocMonad m
                 -> OrgParser m Char
 updatePositions c = do
   st <- getState
-  let emphasisPreChars = orgStateEmphasisPreChars st
-  when (c `elem` emphasisPreChars) updateLastPreCharPos
-  when (c `elem` emphasisForbiddenBorderChars) updateLastForbiddenCharPos
+  case ( c `elem` orgStateEmphasisPreChars st
+       , c `elem` emphasisForbiddenBorderChars ) of
+    (True,  True)  -> updateLastPreAndForbiddenCharPos
+    (True,  False) -> updateLastPreCharPos
+    (False, True)  -> updateLastForbiddenCharPos
+    (False, False) -> return ()
   return c
 
 symbol :: PandocMonad m => OrgParser m (F Inlines)
@@ -713,10 +717,29 @@ emphasisBetween c = try $ do
 verbatimBetween :: PandocMonad m
                 => Char
                 -> OrgParser m Text
-verbatimBetween c = newlinesToSpaces <$>
-  try (emphasisStart c *> many1TillNOrLessNewlines 1 verbatimChar (emphasisEnd c))
+verbatimBetween c = newlinesToSpaces <$> try (emphasisStart c *> body)
  where
-   verbatimChar = noneOf "\n\r" >>= updatePositions
+   -- At most one newline is allowed in the verbatim text.
+   body = do
+     t <- try finalLine <|>
+          (\l r -> l <> "\n" <> r) <$> try (takeWhileP notEol <* newline)
+                                   <*> finalLine
+     t <$ guard (not (T.null t))
+   -- Text up to the closing delimiter on the current line.  The closing
+   -- delimiter can only occur at a @c@, and whether it is accepted there
+   -- depends only on the character before it, so we can consume runs of
+   -- other characters at once, recording just the last one's position if
+   -- it is a forbidden border char.  (Positions of emphasis pre chars
+   -- need not be recorded, since emphasis can't start inside verbatim.)
+   finalLine = T.concat <$> go
+   go = do
+     run <- takeWhileP (\d -> d /= c && notEol d)
+     case T.unsnoc run of
+       Just (_, d) | d `elem` emphasisForbiddenBorderChars ->
+         updateLastForbiddenCharPos
+       _ -> return ()
+     ([run] <$ emphasisEnd c) <|> (char c *> ((run :) . (T.singleton c :) <$> go))
+   notEol d = d /= '\n' && d /= '\r'
    newlinesToSpaces = T.map (\d -> if d == '\n' then ' ' else d)
 
 -- | Parses a raw string delimited by @c@ using Org's math rules
@@ -790,7 +813,7 @@ enclosedInlines :: (PandocMonad m, Show b) => OrgParser m a
                 -> OrgParser m b
                 -> OrgParser m (F Inlines)
 enclosedInlines start end = try $
-  trimInlinesF . mconcat <$> enclosed start end inline
+  trimInlinesF . mconcat <$!> enclosed start end inline
 
 enclosedRaw :: (PandocMonad m, Show b) => OrgParser m a
             -> OrgParser m b
@@ -870,10 +893,10 @@ subOrSuperExpr = try $ do
     SubSupAll    -> simpleSubOrSuperText <|> bracedText <|> parenText
  where
    bracedText = charsInBalanced '{' '}' (T.singleton <$> noneOf "\n\r")
-                >>= parseFromString (mconcat <$> many inline)
+                >>= parseFromString (mconcat <$!> many inline)
    parenText = (enclosing ('(', ')') <$>
                 charsInBalanced '(' ')' (T.singleton <$> noneOf "\n\r"))
-               >>= parseFromString (mconcat <$> many inline)
+               >>= parseFromString (mconcat <$!> many inline)
    enclosing (left, right) s = T.cons left $ T.snoc s right
 
 simpleSubOrSuperText :: PandocMonad m => OrgParser m (F Inlines)
@@ -965,7 +988,7 @@ macro = try $ do
     Nothing -> mzero
     Just fn -> do
       updateState $ \s -> s { orgStateMacroDepth = recursionDepth + 1 }
-      res <- parseFromString (mconcat <$> many inline) $ fn args
+      res <- parseFromString (mconcat <$!> many inline) $ fn args
       updateState $ \s -> s { orgStateMacroDepth = recursionDepth }
       return res
  where
@@ -979,8 +1002,7 @@ smartQuotes = do
   choice [doubleQuoted, singleQuoted, orgApostrophe]
   where
     orgApostrophe = do
-      (char '\'' <|> char '\8217') <* updateLastPreCharPos
-                                   <* updateLastForbiddenCharPos
+      (char '\'' <|> char '\8217') <* updateLastPreAndForbiddenCharPos
       returnF (B.str "\x2019")
 
 specialStrings :: PandocMonad m => OrgParser m (F Inlines)
@@ -997,7 +1019,7 @@ singleQuoted = try $ do
   singleQuoteStart
   updatePositions '\''
   withQuoteContext InSingleQuote $
-    fmap B.singleQuoted . trimInlinesF . mconcat <$>
+    fmap B.singleQuoted . trimInlinesF . mconcat <$!>
       many1Till inline (singleQuoteEnd <* updatePositions '\'')
 
 -- doubleQuoted will handle regular double-quoted sections, as well
@@ -1007,7 +1029,7 @@ doubleQuoted :: PandocMonad m => OrgParser m (F Inlines)
 doubleQuoted = try $ do
   doubleQuoteStart
   updatePositions '"'
-  contents <- mconcat <$> many (try $ notFollowedBy doubleQuoteEnd >> inline)
+  contents <- mconcat <$!> many (try $ notFollowedBy doubleQuoteEnd >> inline)
   let doubleQuotedContent = withQuoteContext InDoubleQuote $ do
         doubleQuoteEnd
         updateLastForbiddenCharPos
